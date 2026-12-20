@@ -46,7 +46,7 @@ if (instance.getNode(agentName) == null) {
         launcher
     )
     node.setNumExecutors(agentExecutors)
-    node.setMode(Node.Mode.NORMAL)
+    node.setMode(hudson.model.Node.Mode.NORMAL)
     node.setLabelString(agentLabel)
     node.setRetentionStrategy(new RetentionStrategy.Always())
     node.setNodeDescription("Docker Jenkins Agent for FA23-BSE-041")
