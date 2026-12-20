@@ -28,8 +28,8 @@ def index():
             flash('Error: Tamam fields fill karna zaroori hai!', 'error')
             return redirect(url_for('index'))
 
-        # Validation 2: Deliberate defect for CSC418 Task 6 (URL validation bypassed)
-        if False and not is_valid_url(url):
+        # Validation 2: Proper domain URL validation check
+        if not is_valid_url(url):
             flash('Error: Invalid submission URL.', 'error')
             return redirect(url_for('index'))
 
