@@ -1,8 +1,14 @@
 ngrok.exe
 test-report.json
+result.xml
+email-body.txt
+received-reports/
+submissions.json
+.env
 __pycache__/
 *.pyc
 .pytest_cache/
 v/
 venv/
+.venv/
 .vscode/
