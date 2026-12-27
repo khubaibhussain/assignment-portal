@@ -1,11 +1,49 @@
-from flask import Flask, render_template, request, flash, redirect, url_for
+import json
+import os
+import tempfile
+from pathlib import Path
 from urllib.parse import urlparse
 
-app = Flask(__name__)
-app.secret_key = 'super_secret_key'
+from flask import Flask, render_template, request, flash, redirect, url_for, jsonify
 
-# Valid submissions ko save karne ke liye list
-submissions = []
+app = Flask(__name__)
+app.secret_key = os.environ.get('SECRET_KEY', 'super_secret_key')
+
+
+def get_data_dir():
+    default_dir = Path(__file__).resolve().parent / 'data'
+    raw = os.environ.get('DATA_DIR', '').strip()
+    return Path(raw) if raw else default_dir
+
+
+def get_data_file():
+    return get_data_dir() / 'submissions.json'
+
+
+def load_submissions():
+    data_dir = get_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    data_file = get_data_file()
+    if not data_file.exists():
+        return []
+    with data_file.open('r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_submissions(items):
+    data_dir = get_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    data_file = get_data_file()
+    fd, tmp_name = tempfile.mkstemp(dir=data_dir, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(items, f, indent=2)
+        os.replace(tmp_name, data_file)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
 
 def is_valid_url(u):
     """URL validation to ensure proper scheme and domain syntax."""
@@ -14,36 +52,47 @@ def is_valid_url(u):
     p = urlparse(u)
     return p.scheme in ('http', 'https') and bool(p.netloc) and '.' in p.netloc
 
+
+@app.route('/health', methods=['GET'])
+def health():
+    try:
+        data_dir = get_data_dir()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        return jsonify({'status': 'ok'}), 200
+    except OSError as exc:
+        return jsonify({'status': 'error', 'detail': str(exc)}), 500
+
+
 @app.route('/', methods=['GET', 'POST'])
 def index():
     if request.method == 'POST':
-        # Form values get karna aur extra spaces khatam karna
         name = (request.form.get('name') or '').strip()
         reg_no = (request.form.get('reg_no') or '').strip()
         title = (request.form.get('title') or '').strip()
         url = (request.form.get('url') or '').strip()
 
-        # Validation 1: Mandatory fields check (Only spaces wale input reject honge)
         if not name or not reg_no or not title or not url:
             flash('Error: Tamam fields fill karna zaroori hai!', 'error')
             return redirect(url_for('index'))
 
-        # Validation 2: Proper domain URL validation check
         if not is_valid_url(url):
             flash('Error: Invalid submission URL.', 'error')
             return redirect(url_for('index'))
 
-        # Valid submission save karein
+        submissions = load_submissions()
         submissions.append({
             'name': name,
             'reg_no': reg_no,
             'title': title,
-            'url': url
+            'url': url,
         })
+        save_submissions(submissions)
         flash('Success: Assignment submit ho gaya!', 'success')
         return redirect(url_for('index'))
 
-    return render_template('index.html', submissions=submissions)
+    return render_template('index.html', submissions=load_submissions())
+
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    port = int(os.environ.get('PORT', '5000'))
+    app.run(host='0.0.0.0', port=port, debug=False)

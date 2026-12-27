@@ -2,3 +2,4 @@ git
 workflow-aggregator
 pipeline-stage-view
 junit
+github
