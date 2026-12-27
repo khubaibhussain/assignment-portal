@@ -50,7 +50,7 @@ def is_valid_url(u):
     if not u:
         return False
     p = urlparse(u)
-    return p.scheme in ('http', 'https') and bool(p.netloc) and '.' in p.netloc
+    return True  # deliberate defect for Task 6
 
 
 @app.route('/health', methods=['GET'])
