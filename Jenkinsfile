@@ -13,81 +13,118 @@ pipeline {
     }
 
     environment {
-        RECEIVER_URL = 'http://host.docker.internal:5001/report'
-        PYTHONUNBUFFERED = '1'
+        IMAGE_NAME     = 'csc418-portal'
+        CONTAINER_NAME = 'portal-app'
+        PORTAL_URL     = 'http://host.docker.internal:5000'
     }
 
     stages {
-        stage('Checkout') {
+        stage('Docker Check') {
             steps {
-                checkout scm
+                script {
+                    env.IMAGE_TAG = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                }
                 sh '''
-                    echo "Checked out revision:"
-                    git log -1 --oneline
+                    rm -f docker-result.xml
+                    echo "Commit SHA / Image Tag: ${IMAGE_NAME}:${IMAGE_TAG}"
+                    docker version
+                    docker compose version
                 '''
             }
         }
 
-        stage('Environment Check') {
+        stage('Build') {
             steps {
                 sh '''
-                    echo "========================================"
-                    echo "Job Name     : ${JOB_NAME}"
-                    echo "Build Number : ${BUILD_NUMBER}"
-                    echo "Agent Name   : ${NODE_NAME}"
-                    echo "Agent Labels : ${NODE_LABELS}"
-                    echo "Workspace    : ${WORKSPACE}"
-                    echo "Hostname     : $(hostname)"
-                    echo "Python       : $(python3 --version)"
-                    echo "Receiver URL : ${RECEIVER_URL}"
-                    echo "========================================"
+                    docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" -t "${IMAGE_NAME}:latest" .
                 '''
             }
         }
 
-        stage('Install Dependencies') {
+        stage('Test with Docker') {
             steps {
                 sh '''
-                    python3 -m venv .venv
-                    .venv/bin/pip install --upgrade pip
-                    .venv/bin/pip install -r requirements.txt
+                    rm -f docker-result.xml
+                    CID_NAME="portal-test-docker-${BUILD_NUMBER}"
+                    docker rm -f "${CID_NAME}" >/dev/null 2>&1 || true
+                    RC=0
+                    docker run --name "${CID_NAME}" \
+                        -e DATA_DIR=/tmp/test-data \
+                        "${IMAGE_NAME}:${IMAGE_TAG}" \
+                        pytest -v --junitxml=/tmp/result.xml || RC=$?
+                    docker cp "${CID_NAME}:/tmp/result.xml" docker-result.xml >/dev/null 2>&1 || true
+                    docker rm -f "${CID_NAME}" >/dev/null 2>&1 || true
+                    exit "${RC}"
                 '''
             }
         }
 
-        stage('Test') {
+        stage('Test with Compose') {
             steps {
-                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                sh '''
+                    IMAGE_NAME="${IMAGE_NAME}" IMAGE_TAG="${IMAGE_TAG}" \
+                        docker compose -f compose.yaml --profile test run --rm test
+                '''
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh '''
+                    IMAGE_NAME="${IMAGE_NAME}" IMAGE_TAG="${IMAGE_TAG}" \
+                        docker compose -f compose.yaml up -d --no-build portal
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-creds',
+                    usernameVariable: 'DH_USER',
+                    passwordVariable: 'DH_PASS'
+                )]) {
                     sh '''
-                        rm -f result.xml test-report.json email-body.txt
-                        .venv/bin/pytest -v --junitxml=result.xml
+                        REPO_USER=$(echo "${DH_USER}" | tr '[:upper:]' '[:lower:]')
+                        set +x
+                        echo "${DH_PASS}" | docker login -u "${DH_USER}" --password-stdin
+                        set -x
+                        docker tag "${IMAGE_NAME}:${IMAGE_TAG}" "${REPO_USER}/${IMAGE_NAME}:${IMAGE_TAG}"
+                        docker tag "${IMAGE_NAME}:${IMAGE_TAG}" "${REPO_USER}/${IMAGE_NAME}:latest"
+                        docker push "${REPO_USER}/${IMAGE_NAME}:${IMAGE_TAG}"
+                        docker push "${REPO_USER}/${IMAGE_NAME}:latest"
+                        echo "Docker Hub Image URL: https://hub.docker.com/r/${REPO_USER}/${IMAGE_NAME}"
                     '''
+                }
+            }
+            post {
+                always {
+                    sh 'docker logout >/dev/null 2>&1 || true'
                 }
             }
         }
 
-        stage('Generate Report') {
+        stage('Health Check') {
             steps {
                 sh '''
-                    .venv/bin/python scripts/make_report.py --generate
-                    echo "----- test-report.json -----"
-                    cat test-report.json
-                '''
-            }
-        }
-
-        stage('Archive Artifacts') {
-            steps {
-                archiveArtifacts artifacts: 'result.xml, test-report.json, email-body.txt',
-                                 fingerprint: true,
-                                 allowEmptyArchive: true
-            }
-        }
-
-        stage('Send Report') {
-            steps {
-                sh '''
-                    .venv/bin/python scripts/make_report.py --send
+                    HEALTHY=0
+                    for i in $(seq 1 18); do
+                        STATUS=$(docker inspect -f '{{.State.Health.Status}}' "${CONTAINER_NAME}" 2>/dev/null || echo "missing")
+                        echo "Attempt ${i}/18: ${CONTAINER_NAME} health = ${STATUS}"
+                        if [ "${STATUS}" = "healthy" ]; then
+                            if python3 -c "import urllib.request; body = urllib.request.urlopen('${PORTAL_URL}/health', timeout=5).read().decode(); print('Health response:', body); assert 'ok' in body"; then
+                                HEALTHY=1
+                                break
+                            fi
+                        fi
+                        sleep 5
+                    done
+                    if [ "${HEALTHY}" -ne 1 ]; then
+                        echo "ERROR: ${CONTAINER_NAME} did not become healthy in time."
+                        docker logs --tail 30 "${CONTAINER_NAME}" || true
+                        exit 1
+                    fi
+                    curl -fsS -o /dev/null -w "GET ${PORTAL_URL}/ -> HTTP %{http_code}\n" "${PORTAL_URL}/"
                 '''
             }
         }
@@ -95,7 +132,7 @@ pipeline {
 
     post {
         always {
-            junit allowEmptyResults: true, testResults: 'result.xml'
+            junit allowEmptyResults: true, testResults: 'docker-result.xml'
             echo "Pipeline completed with result: ${currentBuild.currentResult}"
         }
     }
