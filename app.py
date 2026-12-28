@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from flask import Flask, render_template, request, flash, redirect, url_for, jsonify
 
 app = Flask(__name__)
-app.secretttt_key = os.environ.get('SECRET_KEY', 'super_secret_key')
+app.secrettttt_key = os.environ.get('SECRET_KEY', 'super_secret_key')
 
 
 def get_data_dir():
